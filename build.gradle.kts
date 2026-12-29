@@ -1,6 +1,11 @@
-plugins {
-    id("com.android.application") version "8.9.1" apply false
-    id("org.jetbrains.kotlin.android") version "2.0.21" apply false
-    id("org.jetbrains.kotlin.plugin.compose") version "2.0.21" apply false
-    id("com.google.devtools.ksp") version "2.0.21-1.0.27" apply false
-}
+android {
+    namespace = "com.local.snatchedos"
+    compileSdk = 36
+
+    defaultConfig {
+        applicationId = "com.local.snatchedos"
+        minSdk = 26
+        targetSdk = 35
+        versionCode = 1
+        versionName = "1.0"
+    }

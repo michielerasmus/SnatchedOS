@@ -11,7 +11,6 @@ import androidx.health.connect.client.units.*
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
-import java.time.ZoneOffset
 
 data class DailyHealthSnapshot(
     val workoutCompleted: Boolean,
@@ -82,7 +81,7 @@ class HealthConnectManager(private val context: Context) {
     ) {
         val end = Instant.now()
         val start = end.minusSeconds(durationMinutes * 60)
-        val offset = ZoneOffset.systemDefault().rules.getOffset(end)
+        val offset = ZoneId.systemDefault().rules.getOffset(end)
 
         val record = ExerciseSessionRecord(
             startTime = start,
@@ -106,7 +105,7 @@ class HealthConnectManager(private val context: Context) {
     ) {
         val end = Instant.now()
         val start = end.minusSeconds(600)
-        val offset = ZoneOffset.systemDefault().rules.getOffset(end)
+        val offset = ZoneId.systemDefault().rules.getOffset(end)
 
         val mealType = when (mealSlot.lowercase()) {
             "breakfast" -> MealType.MEAL_TYPE_BREAKFAST
@@ -134,7 +133,7 @@ class HealthConnectManager(private val context: Context) {
     suspend fun writeWater(milliliters: Double) {
         val end = Instant.now()
         val start = end.minusSeconds(60)
-        val offset = ZoneOffset.systemDefault().rules.getOffset(end)
+        val offset = ZoneId.systemDefault().rules.getOffset(end)
 
         val record = HydrationRecord(
             startTime = start,
@@ -153,7 +152,7 @@ class HealthConnectManager(private val context: Context) {
         muscleMassKg: Double? = null
     ) {
         val now = Instant.now()
-        val offset = ZoneOffset.systemDefault().rules.getOffset(now)
+        val offset = ZoneId.systemDefault().rules.getOffset(now)
         val records = mutableListOf<Record>()
 
         records.add(

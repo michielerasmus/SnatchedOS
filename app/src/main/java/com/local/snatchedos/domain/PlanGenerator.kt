@@ -1,152 +1,252 @@
 package com.local.snatchedos.domain
 
+import com.local.snatchedos.data.UserPrefs
 import java.time.DayOfWeek
+import java.time.LocalDate
+import java.time.temporal.WeekFields
+import java.util.Locale
 
-data class MealRecommendation(
-    val slot: String,
+data class MealOption(
     val name: String,
     val calories: Int,
     val proteinG: Int,
     val satFatG: Int,
     val solubleFiberG: Int,
-    val ingredients: List<String>,
-    val substitutions: Map<String, String>
+    val ingredients: List<String>
+)
+
+data class MealSlotPlan(
+    val slot: String,
+    val selected: MealOption,
+    val optionsCount: Int,
+    val selectedIndex: Int
+)
+
+data class CardioRecommendation(
+    val title: String,
+    val durationMinutes: Int,
+    val details: String
 )
 
 data class WorkoutRecommendation(
     val day: DayOfWeek,
+    val isLiftDay: Boolean,
     val focus: String,
     val exercises: List<String>,
-    val glp1FatigueSwap: String
+    val glp1FatigueSwap: String,
+    val cardio: CardioRecommendation
 )
 
 data class DailyPlan(
     val day: DayOfWeek,
     val workout: WorkoutRecommendation,
-    val meals: List<MealRecommendation>
+    val meals: List<MealSlotPlan>
 )
 
 object PlanGenerator {
 
-    fun generateWeeklyPlan(): List<DailyPlan> {
+    fun getCurrentWeekIndex(offset: Int = 0): Int {
+        val weekOfYear = LocalDate.now().get(WeekFields.of(Locale.getDefault()).weekOfWeekBasedYear())
+        return ((weekOfYear + offset) % 4 + 4) % 4
+    }
+
+    fun generateWeeklyPlan(prefs: UserPrefs): List<DailyPlan> {
+        val liftDays = prefs.getLiftDays()
+        val weekIndex = getCurrentWeekIndex(prefs.getWeekOffset())
+        val sortedLiftDays = DayOfWeek.entries.filter { it in liftDays }
+        val liftTemplates = getSplitTemplates(sortedLiftDays.size)
+
         return DayOfWeek.entries.map { day ->
-            DailyPlan(
-                day = day,
-                workout = getWorkoutForDay(day),
-                meals = getMealsForDay(day)
+            val liftIdx = sortedLiftDays.indexOf(day)
+            val workout = if (liftIdx >= 0) {
+                val (focus, exercises, swap) = liftTemplates[liftIdx % liftTemplates.size]
+                WorkoutRecommendation(
+                    day = day,
+                    isLiftDay = true,
+                    focus = focus,
+                    exercises = exercises,
+                    glp1FatigueSwap = swap,
+                    cardio = getCardioForDay(isLiftDay = true, focus = focus)
+                )
+            } else {
+                WorkoutRecommendation(
+                    day = day,
+                    isLiftDay = false,
+                    focus = "Active Recovery & Mobility",
+                    exercises = listOf(
+                        "15 min thoracic, shoulder & hip mobility",
+                        "Core stability: 3 x 45s dead bugs & side planks"
+                    ),
+                    glp1FatigueSwap = "Full rest + 3.5L water & electrolytes",
+                    cardio = getCardioForDay(isLiftDay = false, focus = "Recovery")
+                )
+            }
+
+            val meals = getMealsForDay(weekIndex, day, prefs)
+            DailyPlan(day = day, workout = workout, meals = meals)
+        }
+    }
+
+    fun generateShoppingList(plan: List<DailyPlan>): List<String> {
+        val counts = linkedMapOf<String, Int>()
+        plan.forEach { day ->
+            day.meals.forEach { slot ->
+                slot.selected.ingredients.forEach { ingredient ->
+                    counts[ingredient] = (counts[ingredient] ?: 0) + 1
+                }
+            }
+        }
+        return counts.entries
+            .sortedBy { it.key.lowercase() }
+            .map { (item, count) -> if (count > 1) "$item (×$count)" else item }
+    }
+
+    private fun getCardioForDay(isLiftDay: Boolean, focus: String): CardioRecommendation {
+        return when {
+            !isLiftDay -> CardioRecommendation(
+                title = "PM Zone 2 Fat-Burn Walk",
+                durationMinutes = 45,
+                details = "Brisk outdoor walk or incline treadmill (120–135 bpm) — target 10,000+ daily steps"
+            )
+            focus.contains("Lower", ignoreCase = true) || focus.contains("Legs", ignoreCase = true) -> CardioRecommendation(
+                title = "PM Low-Impact Recovery Walk",
+                durationMinutes = 25,
+                details = "Easy flat walk 6+ hrs after lifting to flush soreness without hurting leg growth"
+            )
+            else -> CardioRecommendation(
+                title = "PM Incline Walk / Zone 2 Cycle",
+                durationMinutes = 35,
+                details = "6–8% incline walk at 5 km/h or steady cycling (6+ hrs after AM lift)"
             )
         }
     }
 
-    private fun getWorkoutForDay(day: DayOfWeek): WorkoutRecommendation = when (day) {
-        DayOfWeek.MONDAY -> WorkoutRecommendation(
-            day, "Upper A — V-Taper (Back & Shoulders)",
+    private fun getSplitTemplates(daysCount: Int): List<Triple<String, List<String>, String>> {
+        val upperVTaper = Triple(
+            "Upper A — V-Taper (Back, Delts & Upper Chest)",
             listOf(
-                "Weighted Pull-Ups / Lat Pulldown — 4 x 8–10",
-                "Incline Dumbbell Press — 4 x 8–10",
-                "Seated Cable Row — 3 x 10–12",
-                "Dumbbell Lateral Raises — 4 x 12–15",
-                "Face Pulls — 3 x 15"
+                "Weighted Pull-Ups / Wide Lat Pulldown — 4 × 8–10 (RIR 1)",
+                "Incline Dumbbell Press — 4 × 8–10 (RIR 1)",
+                "Chest-Supported Machine / DB Row — 4 × 10–12",
+                "Cable / Dumbbell Lateral Raises — 4 × 12–15",
+                "Seated Cable Fly (Upper Chest) — 3 × 12–15",
+                "Rear Delt Face Pulls — 3 × 15",
+                "Incline Dumbbell Bicep Curls — 3 × 10–12"
             ),
-            "Shot-day swap: 30 min incline walk + 2 light sets per exercise"
+            "Fatigue swap: Drop to 2 working sets per exercise + keep form crisp"
         )
-        DayOfWeek.TUESDAY -> WorkoutRecommendation(
-            day, "Lower A — Quads & Core",
+        val lowerQuads = Triple(
+            "Lower A — Quads, Glutes & Weighted Abs",
             listOf(
-                "Goblet / Barbell Squat — 4 x 8–10",
-                "Romanian Deadlift — 3 x 10",
-                "Bulgarian Split Squat — 3 x 10/leg",
-                "Standing Calf Raises — 3 x 15",
-                "Hanging Knee Raises / Plank — 3 sets"
+                "Barbell / Hack / Goblet Squat — 4 × 8–10",
+                "Romanian Deadlift (RDL) — 4 × 8–10",
+                "Bulgarian Split Squat — 3 × 10/leg",
+                "Leg Extension — 3 × 12–15",
+                "Standing Calf Raises — 4 × 12–15",
+                "Cable Crunch / Hanging Leg Raises — 4 × 12–15"
             ),
-            "Shot-day swap: 45 min brisk outdoor walk + mobility"
+            "Fatigue swap: Leg press 3×12 + RDL 3×10 + 30m walk"
         )
-        DayOfWeek.WEDNESDAY -> WorkoutRecommendation(
-            day, "Push — Chest, Delts & Triceps",
+        val pushHypertrophy = Triple(
+            "Push — Chest, Side Delts & Triceps",
             listOf(
-                "Flat Dumbbell Bench Press — 4 x 8–10",
-                "Overhead Dumbbell Press — 4 x 8–10",
-                "Cable / Band Chest Fly — 3 x 12–15",
-                "Lateral Raises — 4 x 15",
-                "Overhead Tricep Extension — 3 x 12"
+                "Flat Dumbbell Bench Press — 4 × 8–10",
+                "Seated Dumbbell Overhead Press — 4 × 8–10",
+                "Incline Machine Press / Dips — 3 × 10–12",
+                "Cable / DB Lateral Raises — 5 × 12–15",
+                "Overhead Cable Tricep Extension — 3 × 12",
+                "Rope Tricep Pushdowns — 3 × 12–15"
             ),
-            "Shot-day swap: Push-ups (3 sets) + 30 min walk"
+            "Fatigue swap: 3×10 DB press + 3×15 lateral raises"
         )
-        DayOfWeek.THURSDAY -> WorkoutRecommendation(
-            day, "Pull — Lats, Rear Delts & Biceps",
+        val pullHypertrophy = Triple(
+            "Pull — Lat Width, Thickness, Rear Delts & Arms",
             listOf(
-                "Chest-Supported Row — 4 x 8–10",
-                "Single-Arm Lat Pulldown — 3 x 10–12",
-                "Rear Delt Fly — 4 x 15",
-                "Hammer Curls — 3 x 12",
-                "Incline Dumbbell Curls — 3 x 12"
+                "Neutral-Grip Lat Pulldown — 4 × 8–10",
+                "Barbell / Single-Arm DB Row — 4 × 8–10",
+                "Straight-Arm Lat Pulldown — 3 × 12–15",
+                "Reverse Pec Deck / Rear Delt Fly — 4 × 15",
+                "EZ-Bar / Dumbbell Hammer Curls — 3 × 10–12",
+                "Preacher / Concentration Curls — 3 × 12"
             ),
-            "Shot-day swap: Banded rows + 30 min walk"
+            "Fatigue swap: Lat pulldowns 3×12 + cable rows 3×12"
         )
-        DayOfWeek.FRIDAY -> WorkoutRecommendation(
-            day, "Lower B — Hamstrings, Glutes & Conditioning",
+        val lowerPostChain = Triple(
+            "Lower B — Hamstrings, Glutes & Core",
             listOf(
-                "Trap Bar / Barbell Deadlift — 4 x 6–8",
-                "Walking Lunges — 3 x 12/leg",
-                "Leg Curl — 3 x 12–15",
-                "Ab Wheel / Dead Bugs — 3 x 12",
-                "15 min Zone 2 incline walk"
+                "Trap Bar / Barbell Deadlift — 4 × 6–8",
+                "Walking Lunges — 3 × 12/leg",
+                "Seated or Lying Leg Curl — 4 × 10–12",
+                "Hip Thrust / Back Extension — 3 × 12",
+                "Seated Calf Raises — 4 × 15",
+                "Ab Wheel / Weighted Plank — 3 sets"
             ),
-            "Shot-day swap: 40 min Zone 2 walk + stretching"
+            "Fatigue swap: Leg curls 3×12 + lunges 2×10 + mobility"
         )
-        DayOfWeek.SATURDAY, DayOfWeek.SUNDAY -> WorkoutRecommendation(
-            day, "Active Recovery & Steps",
-            listOf("8,000–10,000 steps outdoor walk", "15 min hip & thoracic mobility"),
-            "Full rest + hydration focus"
+        val fullBodyA = Triple(
+            "Full Body A — Heavy Compounds & V-Taper",
+            listOf(
+                "Squat / Leg Press — 4 × 8–10",
+                "Incline Dumbbell Press — 4 × 8–10",
+                "Wide Lat Pulldown — 4 × 8–10",
+                "Romanian Deadlift — 3 × 10",
+                "Dumbbell Lateral Raises — 4 × 15",
+                "Hammer Curls + Rope Pushdowns (Superset) — 3 × 12"
+            ),
+            "Fatigue swap: 2 sets per exercise + 30m incline walk"
         )
+
+        return when {
+            daysCount <= 3 -> listOf(fullBodyA, upperVTaper, lowerQuads)
+            daysCount == 4 -> listOf(upperVTaper, lowerQuads, pushHypertrophy, lowerPostChain)
+            daysCount == 5 -> listOf(upperVTaper, lowerQuads, pushHypertrophy, pullHypertrophy, lowerPostChain)
+            else -> listOf(pushHypertrophy, pullHypertrophy, lowerQuads, pushHypertrophy, pullHypertrophy, lowerPostChain, upperVTaper)
+        }
     }
 
-    private fun getMealsForDay(day: DayOfWeek): List<MealRecommendation> {
-        val isRestDay = day == DayOfWeek.SATURDAY || day == DayOfWeek.SUNDAY
+    private fun getMealsForDay(weekIndex: Int, day: DayOfWeek, prefs: UserPrefs): List<MealSlotPlan> {
+        val daySeed = (weekIndex * 7 + day.ordinal)
+
+        val breakfasts = listOf(
+            MealOption("Cholesterol-Buster Protein Oats", 510, 44, 3, 7, listOf("Rolled oats (60g)", "Lactose-free whey isolate (1 scoop)", "Psyllium husk or chia (1 tbsp)", "Blueberries (80g)")),
+            MealOption("Egg White & Spinach Omelette + Oats", 490, 45, 3, 5, listOf("Egg whites (200ml) + 1 whole egg", "Baby spinach (60g)", "Rolled oats (50g)", "Strawberries (80g)")),
+            MealOption("Cottage Cheese Berry & Chia Bowl", 480, 42, 3, 6, listOf("Lactose-free low-fat cottage cheese (300g)", "Chia seeds (1 tbsp)", "Blueberries (80g)", "Rice cakes (2)")),
+            MealOption("Savory Egg White & Turkey/Chicken Rice Scramble", 500, 46, 3, 3, listOf("Egg whites (200ml)", "Lean chicken breast strips (100g)", "Cooked basmati rice (120g)", "Courgette (100g)"))
+        )
+
+        val lunches = listOf(
+            MealOption("Lemon-Herb Chicken, Basmati Rice & Courgette", 650, 56, 3, 3, listOf("Chicken breast (200g)", "Basmati rice (180g cooked)", "Courgette & carrots (150g)", "Olive oil (1 tsp)")),
+            MealOption("Extra-Lean Ostrich/Beef Mince & Potato Bowl", 640, 54, 4, 4, listOf("Extra-lean ostrich or beef mince (200g)", "Baby potatoes (250g)", "Green beans (150g)", "Garlic-infused olive oil (1 tsp)")),
+            MealOption("Mediterranean Tuna & Quinoa Salad", 610, 52, 2, 4, listOf("Tinned tuna in brine (2 cans)", "Cooked quinoa (180g)", "Cucumber & cherry tomatoes (150g)", "Olive oil & lemon (1 tsp)")),
+            MealOption("Paprika Chicken Thighs (Skinless) & Sweet Potato", 660, 52, 4, 4, listOf("Skinless chicken thighs (200g)", "Sweet potato (220g)", "Baby spinach (100g)", "Smoked paprika & lemon"))
+        )
+
+        val snacks = listOf(
+            MealOption("Cottage Cheese & Boiled Egg Whites", 330, 42, 3, 1, listOf("Lactose-free low-fat cottage cheese (200g)", "3 boiled egg whites", "Cucumber (100g)")),
+            MealOption("Clear Whey Isolate & Firm Banana", 310, 40, 1, 3, listOf("Lactose-free whey isolate (1.5 scoops)", "Firm banana (1)", "Psyllium husk (1 tsp)")),
+            MealOption("Tinned Sardines/Pilchards on Rice Cakes", 350, 34, 3, 2, listOf("Tinned sardines/pilchards in tomato or brine (1 tin)", "Plain rice cakes (3)", "Cucumber (100g)")),
+            MealOption("Lean Biltong (Fat-Trimmed) & Cottage Cheese", 340, 44, 3, 0, listOf("Lean fat-trimmed biltong (60g)", "Lactose-free low-fat cottage cheese (150g)"))
+        )
+
+        val dinners = listOf(
+            MealOption("Pan-Seared Hake, Sweet Potato & Greens", 690, 48, 3, 4, listOf("Hake fillet (220g)", "Sweet potato (220g)", "Green beans & spinach (150g)", "Garlic-infused olive oil (1 tsp)")),
+            MealOption("Garlic-Oil Chicken Stir-Fry (Low-FODMAP)", 710, 54, 3, 3, listOf("Chicken breast (220g)", "Basmati rice (180g cooked)", "Carrots, pak choi & courgette (150g)", "Gluten-free soy sauce & ginger")),
+            MealOption("Baked Salmon, Baby Potatoes & Spinach", 740, 48, 5, 4, listOf("Salmon fillet (200g)", "Baby potatoes (220g)", "Baby spinach (120g)", "Lemon & dill")),
+            MealOption("Lean Ostrich Steak, Roasted Butternut & Greens", 680, 52, 3, 4, listOf("Ostrich fillet/steak (200g)", "Butternut squash (220g)", "Green beans (150g)", "Olive oil (1 tsp)"))
+        )
+
+        fun buildSlot(slot: String, pool: List<MealOption>, offsetShift: Int): MealSlotPlan {
+            val baseIndex = (daySeed + offsetShift) % pool.size
+            val userSwap = prefs.getMealSwapIndex(weekIndex, day, slot)
+            val finalIndex = (baseIndex + userSwap) % pool.size
+            return MealSlotPlan(slot, pool[finalIndex], pool.size, finalIndex)
+        }
+
         return listOf(
-            MealRecommendation(
-                slot = "Breakfast",
-                name = "Cholesterol-Buster Protein Oats",
-                calories = 520, proteinG = 42, satFatG = 3, solubleFiberG = 7,
-                ingredients = listOf("60g rolled oats", "1 scoop whey isolate (lactose-free)", "1 tbsp psyllium husk or chia", "80g blueberries"),
-                substitutions = mapOf(
-                    "Whey isolate" to "250g lactose-free low-fat cottage cheese",
-                    "Blueberries" to "1 firm banana or strawberries (IBS-safe)",
-                    "Rolled oats" to "Quinoa flakes"
-                )
-            ),
-            MealRecommendation(
-                slot = "Lunch",
-                name = "Lemon-Herb Chicken, Rice & Courgette Bowl",
-                calories = if (isRestDay) 580 else 680, proteinG = 55, satFatG = 3, solubleFiberG = 3,
-                ingredients = listOf("200g chicken breast", "180g cooked basmati rice", "150g courgette & carrots", "1 tsp olive oil, lemon, oregano"),
-                substitutions = mapOf(
-                    "Chicken breast" to "Tinned sardines/pilchards or extra-lean ostrich/beef mince",
-                    "Basmati rice" to "Boiled baby potatoes",
-                    "Courgette" to "Spinach or green beans (low-FODMAP)"
-                )
-            ),
-            MealRecommendation(
-                slot = "Afternoon Protein Anchor",
-                name = "Cottage Cheese & Egg White Power Bowl",
-                calories = 340, proteinG = 40, satFatG = 3, solubleFiberG = 1,
-                ingredients = listOf("200g lactose-free low-fat cottage cheese", "150ml liquid egg whites (or 3 egg whites + 1 whole egg)", "Cucumber & cherry tomatoes"),
-                substitutions = mapOf(
-                    "Cottage cheese" to "Tinned tuna in brine (drained)",
-                    "Egg whites" to "1 scoop clear whey isolate"
-                )
-            ),
-            MealRecommendation(
-                slot = "Dinner",
-                name = "Pan-Seared Hake / Lean Mince with Sweet Potato & Greens",
-                calories = if (isRestDay) 640 else 780, proteinG = 45, satFatG = 4, solubleFiberG = 4,
-                ingredients = listOf("220g hake fillet (or 180g lean beef/ostrich mince)", "200g baked sweet potato", "150g green beans & spinach", "1 tsp garlic-infused olive oil (IBS-safe)"),
-                substitutions = mapOf(
-                    "Hake fillet" to "Skinless chicken thighs or salmon (1–2x/week)",
-                    "Sweet potato" to "White rice or mashed butternut",
-                    "Garlic-infused oil" to "Plain olive oil + chives"
-                )
-            )
+            buildSlot("Breakfast", breakfasts, 0),
+            buildSlot("Lunch", lunches, 1),
+            buildSlot("Protein Anchor", snacks, 2),
+            buildSlot("Dinner", dinners, 3)
         )
     }
 }

@@ -1,7 +1,29 @@
 package com.local.snatchedos.data
 
 import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
 import java.time.DayOfWeek
+
+data class ExerciseItem(
+    val name: String,
+    val sets: String = "3",
+    val reps: String = "8-12",
+    val notes: String = ""
+) {
+    fun displayLine(): String {
+        val base = "$name — $sets × $reps"
+        return if (notes.isNotBlank()) "$base ($notes)" else base
+    }
+}
+
+data class CustomDayWorkout(
+    val focus: String,
+    val exercises: List<ExerciseItem>,
+    val cardioTitle: String,
+    val cardioMinutes: Int,
+    val cardioDetails: String = ""
+)
 
 class UserPrefs(context: Context) {
     private val prefs = context.getSharedPreferences("snatched_v2_prefs", Context.MODE_PRIVATE)
@@ -44,6 +66,71 @@ class UserPrefs(context: Context) {
 
     fun clearCheckedGroceries(weekIndex: Int) {
         prefs.edit().remove("groceries_$weekIndex").apply()
+    }
+
+    // --- Custom Workouts per Day (stored locally as JSON) ---
+    fun getCustomWorkout(day: DayOfWeek): CustomDayWorkout? {
+        val raw = prefs.getString("custom_workout_${day.name}", null) ?: return null
+        return runCatching {
+            val obj = JSONObject(raw)
+            val arr = obj.optJSONArray("exercises") ?: JSONArray()
+            val list = mutableListOf<ExerciseItem>()
+            for (i in 0 until arr.length()) {
+                val item = arr.getJSONObject(i)
+                list.add(
+                    ExerciseItem(
+                        name = item.optString("name", ""),
+                        sets = item.optString("sets", "3"),
+                        reps = item.optString("reps", "10"),
+                        notes = item.optString("notes", "")
+                    )
+                )
+            }
+            CustomDayWorkout(
+                focus = obj.optString("focus", "Custom Workout"),
+                exercises = list,
+                cardioTitle = obj.optString("cardioTitle", "PM Cardio"),
+                cardioMinutes = obj.optInt("cardioMinutes", 30),
+                cardioDetails = obj.optString("cardioDetails", "")
+            )
+        }.getOrNull()
+    }
+
+    fun saveCustomWorkout(day: DayOfWeek, workout: CustomDayWorkout) {
+        val arr = JSONArray()
+        workout.exercises.forEach { ex ->
+            arr.put(
+                JSONObject().apply {
+                    put("name", ex.name)
+                    put("sets", ex.sets)
+                    put("reps", ex.reps)
+                    put("notes", ex.notes)
+                }
+            )
+        }
+        val obj = JSONObject().apply {
+            put("focus", workout.focus)
+            put("cardioTitle", workout.cardioTitle)
+            put("cardioMinutes", workout.cardioMinutes)
+            put("cardioDetails", workout.cardioDetails)
+            put("exercises", arr)
+        }
+        prefs.edit().putString("custom_workout_${day.name}", obj.toString()).apply()
+    }
+
+    fun clearCustomWorkout(day: DayOfWeek) {
+        prefs.edit().remove("custom_workout_${day.name}").apply()
+    }
+
+    // --- Live Exercise Checkboxes per Date ---
+    fun getCheckedExercises(dateIso: String): Set<String> =
+        prefs.getStringSet("checked_ex_$dateIso", emptySet())?.toSet() ?: emptySet()
+
+    fun toggleCheckedExercise(dateIso: String, key: String): Set<String> {
+        val updated = getCheckedExercises(dateIso).toMutableSet()
+        if (!updated.add(key)) updated.remove(key)
+        prefs.edit().putStringSet("checked_ex_$dateIso", updated).apply()
+        return updated
     }
 
     fun hasNotified(tag: String, dateIso: String): Boolean =

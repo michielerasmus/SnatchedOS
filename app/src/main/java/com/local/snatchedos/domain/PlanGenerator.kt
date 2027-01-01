@@ -1,5 +1,6 @@
 package com.local.snatchedos.domain
 
+import com.local.snatchedos.data.ExerciseItem
 import com.local.snatchedos.data.UserPrefs
 import java.time.DayOfWeek
 import java.time.LocalDate
@@ -31,9 +32,9 @@ data class CardioRecommendation(
 data class WorkoutRecommendation(
     val day: DayOfWeek,
     val isLiftDay: Boolean,
+    val isCustomized: Boolean,
     val focus: String,
-    val exercises: List<String>,
-    val glp1FatigueSwap: String,
+    val exercises: List<ExerciseItem>,
     val cardio: CardioRecommendation
 )
 
@@ -54,32 +55,48 @@ object PlanGenerator {
         val liftDays = prefs.getLiftDays()
         val weekIndex = getCurrentWeekIndex(prefs.getWeekOffset())
         val sortedLiftDays = DayOfWeek.entries.filter { it in liftDays }
-        val liftTemplates = getSplitTemplates(sortedLiftDays.size)
+        val defaultTemplates = getStarterTemplates(sortedLiftDays.size)
 
         return DayOfWeek.entries.map { day ->
-            val liftIdx = sortedLiftDays.indexOf(day)
-            val workout = if (liftIdx >= 0) {
-                val (focus, exercises, swap) = liftTemplates[liftIdx % liftTemplates.size]
+            val custom = prefs.getCustomWorkout(day)
+            val workout = if (custom != null) {
                 WorkoutRecommendation(
                     day = day,
-                    isLiftDay = true,
-                    focus = focus,
-                    exercises = exercises,
-                    glp1FatigueSwap = swap,
-                    cardio = getCardioForDay(isLiftDay = true, focus = focus)
+                    isLiftDay = day in liftDays || custom.exercises.isNotEmpty(),
+                    isCustomized = true,
+                    focus = custom.focus,
+                    exercises = custom.exercises,
+                    cardio = CardioRecommendation(
+                        title = custom.cardioTitle,
+                        durationMinutes = custom.cardioMinutes,
+                        details = custom.cardioDetails.ifBlank { "Custom cardio session" }
+                    )
                 )
             } else {
-                WorkoutRecommendation(
-                    day = day,
-                    isLiftDay = false,
-                    focus = "Active Recovery & Mobility",
-                    exercises = listOf(
-                        "15 min thoracic, shoulder & hip mobility",
-                        "Core stability: 3 x 45s dead bugs & side planks"
-                    ),
-                    glp1FatigueSwap = "Full rest + 3.5L water & electrolytes",
-                    cardio = getCardioForDay(isLiftDay = false, focus = "Recovery")
-                )
+                val liftIdx = sortedLiftDays.indexOf(day)
+                if (liftIdx >= 0) {
+                    val (focus, exercises) = defaultTemplates[liftIdx % defaultTemplates.size]
+                    WorkoutRecommendation(
+                        day = day,
+                        isLiftDay = true,
+                        isCustomized = false,
+                        focus = focus,
+                        exercises = exercises,
+                        cardio = getDefaultCardio(isLiftDay = true, focus = focus)
+                    )
+                } else {
+                    WorkoutRecommendation(
+                        day = day,
+                        isLiftDay = false,
+                        isCustomized = false,
+                        focus = "Active Recovery & Mobility",
+                        exercises = listOf(
+                            ExerciseItem("Mobility Flow", "1", "15 min", "Shoulders, hips & thoracic"),
+                            ExerciseItem("Core Stability", "3", "45 sec", "Dead bugs & planks")
+                        ),
+                        cardio = getDefaultCardio(isLiftDay = false, focus = "Recovery")
+                    )
+                }
             }
 
             val meals = getMealsForDay(weekIndex, day, prefs)
@@ -101,106 +118,81 @@ object PlanGenerator {
             .map { (item, count) -> if (count > 1) "$item (×$count)" else item }
     }
 
-    private fun getCardioForDay(isLiftDay: Boolean, focus: String): CardioRecommendation {
+    private fun getDefaultCardio(isLiftDay: Boolean, focus: String): CardioRecommendation {
         return when {
             !isLiftDay -> CardioRecommendation(
-                title = "PM Zone 2 Fat-Burn Walk",
+                title = "PM Walk / Zone 2 Cardio",
                 durationMinutes = 45,
-                details = "Brisk outdoor walk or incline treadmill (120–135 bpm) — target 10,000+ daily steps"
+                details = "Brisk outdoor walk or steady cycling"
             )
-            focus.contains("Lower", ignoreCase = true) || focus.contains("Legs", ignoreCase = true) -> CardioRecommendation(
-                title = "PM Low-Impact Recovery Walk",
+            focus.contains("Lower", ignoreCase = true) -> CardioRecommendation(
+                title = "PM Easy Recovery Walk",
                 durationMinutes = 25,
-                details = "Easy flat walk 6+ hrs after lifting to flush soreness without hurting leg growth"
+                details = "Low-impact walk separated from lifting"
             )
             else -> CardioRecommendation(
-                title = "PM Incline Walk / Zone 2 Cycle",
+                title = "PM Incline Walk / Cycle",
                 durationMinutes = 35,
-                details = "6–8% incline walk at 5 km/h or steady cycling (6+ hrs after AM lift)"
+                details = "Moderate Zone 2 cardio"
             )
         }
     }
 
-    private fun getSplitTemplates(daysCount: Int): List<Triple<String, List<String>, String>> {
-        val upperVTaper = Triple(
-            "Upper A — V-Taper (Back, Delts & Upper Chest)",
-            listOf(
-                "Weighted Pull-Ups / Wide Lat Pulldown — 4 × 8–10 (RIR 1)",
-                "Incline Dumbbell Press — 4 × 8–10 (RIR 1)",
-                "Chest-Supported Machine / DB Row — 4 × 10–12",
-                "Cable / Dumbbell Lateral Raises — 4 × 12–15",
-                "Seated Cable Fly (Upper Chest) — 3 × 12–15",
-                "Rear Delt Face Pulls — 3 × 15",
-                "Incline Dumbbell Bicep Curls — 3 × 10–12"
-            ),
-            "Fatigue swap: Drop to 2 working sets per exercise + keep form crisp"
+    private fun getStarterTemplates(daysCount: Int): List<Pair<String, List<ExerciseItem>>> {
+        val upperA = "Upper A (Starter Template)" to listOf(
+            ExerciseItem("Lat Pulldown / Pull-Up", "4", "8-10"),
+            ExerciseItem("Incline Dumbbell Press", "4", "8-10"),
+            ExerciseItem("Seated Row", "3", "10-12"),
+            ExerciseItem("Dumbbell Lateral Raises", "4", "12-15"),
+            ExerciseItem("Face Pulls", "3", "15"),
+            ExerciseItem("Dumbbell Bicep Curls", "3", "10-12")
         )
-        val lowerQuads = Triple(
-            "Lower A — Quads, Glutes & Weighted Abs",
-            listOf(
-                "Barbell / Hack / Goblet Squat — 4 × 8–10",
-                "Romanian Deadlift (RDL) — 4 × 8–10",
-                "Bulgarian Split Squat — 3 × 10/leg",
-                "Leg Extension — 3 × 12–15",
-                "Standing Calf Raises — 4 × 12–15",
-                "Cable Crunch / Hanging Leg Raises — 4 × 12–15"
-            ),
-            "Fatigue swap: Leg press 3×12 + RDL 3×10 + 30m walk"
+        val lowerA = "Lower A (Starter Template)" to listOf(
+            ExerciseItem("Squat / Leg Press", "4", "8-10"),
+            ExerciseItem("Romanian Deadlift", "3", "8-10"),
+            ExerciseItem("Split Squat / Lunge", "3", "10/leg"),
+            ExerciseItem("Leg Extension", "3", "12-15"),
+            ExerciseItem("Standing Calf Raises", "4", "12-15"),
+            ExerciseItem("Hanging Leg Raises", "3", "12-15")
         )
-        val pushHypertrophy = Triple(
-            "Push — Chest, Side Delts & Triceps",
-            listOf(
-                "Flat Dumbbell Bench Press — 4 × 8–10",
-                "Seated Dumbbell Overhead Press — 4 × 8–10",
-                "Incline Machine Press / Dips — 3 × 10–12",
-                "Cable / DB Lateral Raises — 5 × 12–15",
-                "Overhead Cable Tricep Extension — 3 × 12",
-                "Rope Tricep Pushdowns — 3 × 12–15"
-            ),
-            "Fatigue swap: 3×10 DB press + 3×15 lateral raises"
+        val push = "Push (Starter Template)" to listOf(
+            ExerciseItem("Flat Dumbbell Press", "4", "8-10"),
+            ExerciseItem("Overhead Press", "4", "8-10"),
+            ExerciseItem("Cable / Machine Fly", "3", "12-15"),
+            ExerciseItem("Lateral Raises", "4", "12-15"),
+            ExerciseItem("Overhead Tricep Extension", "3", "12"),
+            ExerciseItem("Cable Tricep Pushdowns", "3", "12-15")
         )
-        val pullHypertrophy = Triple(
-            "Pull — Lat Width, Thickness, Rear Delts & Arms",
-            listOf(
-                "Neutral-Grip Lat Pulldown — 4 × 8–10",
-                "Barbell / Single-Arm DB Row — 4 × 8–10",
-                "Straight-Arm Lat Pulldown — 3 × 12–15",
-                "Reverse Pec Deck / Rear Delt Fly — 4 × 15",
-                "EZ-Bar / Dumbbell Hammer Curls — 3 × 10–12",
-                "Preacher / Concentration Curls — 3 × 12"
-            ),
-            "Fatigue swap: Lat pulldowns 3×12 + cable rows 3×12"
+        val pull = "Pull (Starter Template)" to listOf(
+            ExerciseItem("Neutral-Grip Lat Pulldown", "4", "8-10"),
+            ExerciseItem("Chest-Supported Row", "4", "8-10"),
+            ExerciseItem("Straight-Arm Pulldown", "3", "12-15"),
+            ExerciseItem("Rear Delt Fly", "4", "15"),
+            ExerciseItem("Hammer Curls", "3", "10-12"),
+            ExerciseItem("Preacher / Cable Curls", "3", "12")
         )
-        val lowerPostChain = Triple(
-            "Lower B — Hamstrings, Glutes & Core",
-            listOf(
-                "Trap Bar / Barbell Deadlift — 4 × 6–8",
-                "Walking Lunges — 3 × 12/leg",
-                "Seated or Lying Leg Curl — 4 × 10–12",
-                "Hip Thrust / Back Extension — 3 × 12",
-                "Seated Calf Raises — 4 × 15",
-                "Ab Wheel / Weighted Plank — 3 sets"
-            ),
-            "Fatigue swap: Leg curls 3×12 + lunges 2×10 + mobility"
+        val lowerB = "Lower B (Starter Template)" to listOf(
+            ExerciseItem("Deadlift / Trap Bar", "4", "6-8"),
+            ExerciseItem("Walking Lunges", "3", "12/leg"),
+            ExerciseItem("Seated or Lying Leg Curl", "4", "10-12"),
+            ExerciseItem("Hip Thrust / Back Extension", "3", "12"),
+            ExerciseItem("Seated Calf Raises", "4", "15"),
+            ExerciseItem("Cable Crunch / Plank", "3", "12-15")
         )
-        val fullBodyA = Triple(
-            "Full Body A — Heavy Compounds & V-Taper",
-            listOf(
-                "Squat / Leg Press — 4 × 8–10",
-                "Incline Dumbbell Press — 4 × 8–10",
-                "Wide Lat Pulldown — 4 × 8–10",
-                "Romanian Deadlift — 3 × 10",
-                "Dumbbell Lateral Raises — 4 × 15",
-                "Hammer Curls + Rope Pushdowns (Superset) — 3 × 12"
-            ),
-            "Fatigue swap: 2 sets per exercise + 30m incline walk"
+        val fullBody = "Full Body (Starter Template)" to listOf(
+            ExerciseItem("Squat / Leg Press", "4", "8-10"),
+            ExerciseItem("Incline Dumbbell Press", "4", "8-10"),
+            ExerciseItem("Wide Lat Pulldown", "4", "8-10"),
+            ExerciseItem("Romanian Deadlift", "3", "10"),
+            ExerciseItem("Lateral Raises", "4", "15"),
+            ExerciseItem("Arms Superset", "3", "12")
         )
 
         return when {
-            daysCount <= 3 -> listOf(fullBodyA, upperVTaper, lowerQuads)
-            daysCount == 4 -> listOf(upperVTaper, lowerQuads, pushHypertrophy, lowerPostChain)
-            daysCount == 5 -> listOf(upperVTaper, lowerQuads, pushHypertrophy, pullHypertrophy, lowerPostChain)
-            else -> listOf(pushHypertrophy, pullHypertrophy, lowerQuads, pushHypertrophy, pullHypertrophy, lowerPostChain, upperVTaper)
+            daysCount <= 3 -> listOf(fullBody, upperA, lowerA)
+            daysCount == 4 -> listOf(upperA, lowerA, push, lowerB)
+            daysCount == 5 -> listOf(upperA, lowerA, push, pull, lowerB)
+            else -> listOf(push, pull, lowerA, push, pull, lowerB, upperA)
         }
     }
 
@@ -211,7 +203,7 @@ object PlanGenerator {
             MealOption("Cholesterol-Buster Protein Oats", 510, 44, 3, 7, listOf("Rolled oats (60g)", "Lactose-free whey isolate (1 scoop)", "Psyllium husk or chia (1 tbsp)", "Blueberries (80g)")),
             MealOption("Egg White & Spinach Omelette + Oats", 490, 45, 3, 5, listOf("Egg whites (200ml) + 1 whole egg", "Baby spinach (60g)", "Rolled oats (50g)", "Strawberries (80g)")),
             MealOption("Cottage Cheese Berry & Chia Bowl", 480, 42, 3, 6, listOf("Lactose-free low-fat cottage cheese (300g)", "Chia seeds (1 tbsp)", "Blueberries (80g)", "Rice cakes (2)")),
-            MealOption("Savory Egg White & Turkey/Chicken Rice Scramble", 500, 46, 3, 3, listOf("Egg whites (200ml)", "Lean chicken breast strips (100g)", "Cooked basmati rice (120g)", "Courgette (100g)"))
+            MealOption("Savory Egg White & Chicken Rice Scramble", 500, 46, 3, 3, listOf("Egg whites (200ml)", "Lean chicken breast strips (100g)", "Cooked basmati rice (120g)", "Courgette (100g)"))
         )
 
         val lunches = listOf(
